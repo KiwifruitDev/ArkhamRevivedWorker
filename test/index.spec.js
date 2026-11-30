@@ -170,6 +170,36 @@ describe("ArkhamRevivedWorker", () => {
 		expect(Date.parse(webhookCalls[0].body.timestamp)).not.toBeNaN();
 	});
 
+	it("refuses banned ps3 logins without notifying the bot", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+		const response = await fetchWorker(
+			new Request(`${BASE}/auth/token`, {
+				method: "POST",
+				headers: { "content-type": "application/x-www-form-urlencoded" },
+				body: ticketBody("bAnNeD_uSeR")
+			})
+		);
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toEqual({ error: "access_denied" });
+		expect(webhookCalls).toHaveLength(0);
+		expect(warn.mock.calls.flat().join(" ")).toContain("username=bAnNeD_uSeR");
+	});
+
+	it("still allows ps3 logins whose name only resembles a banned one", async () => {
+		const response = await fetchWorker(
+			new Request(`${BASE}/auth/token`, {
+				method: "POST",
+				headers: { "content-type": "application/x-www-form-urlencoded" },
+				body: ticketBody("Other_Banned_2")
+			})
+		);
+
+		expect(response.status).toBe(200);
+		expect(webhookCalls).toHaveLength(1);
+	});
+
 	it("does not report xbox logins", async () => {
 		const response = await fetchWorker(
 			new Request(`${BASE}/auth/token`, {

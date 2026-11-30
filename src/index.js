@@ -1506,6 +1506,17 @@ function parseProfileUuid(uuid) {
   return { platform: match[1].toLowerCase(), username: match[2] };
 }
 __name(parseProfileUuid, "parseProfileUuid");
+function parseBannedPs3Users(value) {
+  if (typeof value !== "string" || value.trim() === "") return [];
+  return [...new Set(value.split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean))];
+}
+__name(parseBannedPs3Users, "parseBannedPs3Users");
+function isBannedPs3User(env, username) {
+  const normalized = String(username || "").trim().toLowerCase();
+  if (!normalized) return false;
+  return parseBannedPs3Users(env.BANNED_PS3_USERS).includes(normalized);
+}
+__name(isBannedPs3User, "isBannedPs3User");
 function logEvent(level, message, details = {}) {
   const cleanDetails = Object.fromEntries(
   	Object.entries(details).filter(([, value]) => value !== undefined && value !== null)
@@ -1867,6 +1878,12 @@ async function handlePost(request, env, url, path, ctx) {
       sourceUuid = "00000000-0000-0000-0000-000000000000";
       const authorization = request.headers.get("authorization") || "";
       console.log(`xbox user? ${authorization}`)
+    }
+
+    if (platform === "ps3" && isBannedPs3User(env, sourceUuid)) {
+      // banned players are refused here so they never receive a token or reach the webhook
+      logEvent("warn", "PS3 login rejected: username is banned", { username: sourceUuid });
+      return json({ error: "access_denied" }, 403);
     }
 
     const uuid = platform + "_" + sourceUuid + "_" + (await hashUuid(sourceUuid, env.UUID_HASH));

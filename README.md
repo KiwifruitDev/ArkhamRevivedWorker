@@ -43,7 +43,7 @@ Webhook calls are queued with `ctx.waitUntil()`, so a slow or offline bot never 
 
 | Route | Description |
 | --- | --- |
-| `/auth/token` | Issues the deterministic player token and reports the login to the bot. |
+| `/auth/token` | Issues the deterministic player token and reports the login to the bot. Banned PSN usernames are refused with `403 {"error":"access_denied"}`. |
 | `/store/vouchers/transactions` | Echoes the voucher id as `transaction_id`. |
 | `/store/purchases/transactions` | Echoes the offer id as `transaction_id`. |
 | `/actions/arbitrate` | Stub arbitration response. |
@@ -66,6 +66,10 @@ ps3_<PSN username>_<uuid v4 shaped HMAC-SHA256(username, UUID_HASH)>
 
 The PS3 ticket is decoded from the base64 `ticket` form field; the username sits at offset `0x54` and is
 read up to the first null byte. The token is repeatable, so a player keeps the same profile forever.
+
+If the decoded username is listed in `BANNED_PS3_USERS`, `/auth/token` stops before minting a token and
+answers `403 {"error":"access_denied"}` instead. The refusal is logged to Cloudflare, and no webhook is sent
+for it.
 
 Every successful PS3 profile write emits a `profile_write` webhook so the bot can refresh account-wide KV usage. Profile changes are also diffed against the previous stored profile. The diff skips `LastModified` and the noisy
 blocks (`CustomizationProfileData`, `RecentUnlocks`, `LoadoutData`, `WeaponScores`, `MatchmakingData`) and
@@ -91,6 +95,7 @@ The first write of a profile has nothing to compare against, so it only emits `p
 | `UUID_HASH` | Secret used to HMAC player ids into UUIDs. Changing it invalidates every existing profile. |
 | `WEBHOOK_URL` | Full URL of the bot webhook, e.g. `https://bot.example.com/webhook`. Leave empty to disable webhooks. |
 | `WEBHOOK_SECRET` | Shared secret, sent as the `x-webhook-secret` header. Must match the bot's `WEBHOOK_SECRET`. |
+| `BANNED_PS3_USERS` | Comma-separated, case-insensitive list of PSN usernames that are denied a token. Empty or unset bans nobody. |
 | `EVENT_PREFIX` | Prefix prepended to each MOTD title while the configured event is active. |
 | `EVENT_START_TIMESTAMP` | Event start as a Unix timestamp in seconds; inclusive. |
 | `EVENT_END_TIMESTAMP` | Event end as a Unix timestamp in seconds; exclusive. |
@@ -102,6 +107,7 @@ Locally these live in `.env`; in production they are Worker secrets:
 npx wrangler secret put UUID_HASH
 npx wrangler secret put WEBHOOK_URL
 npx wrangler secret put WEBHOOK_SECRET
+npx wrangler secret put BANNED_PS3_USERS
 ```
 
 KV bindings are declared in `wrangler.jsonc`: `INVENTORIES` and `PROFILES`.
@@ -124,13 +130,14 @@ KV. Outbound calls to the bot are intercepted with `cloudflare:test`'s `fetchMoc
 assert the exact webhook payloads:
 
 - login flow: `/auth/token` returns a deterministic token and reports `player_login`
+- banned PSN usernames are refused (case-insensitively) without a webhook
 - no report for xbox logins
 - first profile write is stored without a webhook call
 - later profile writes report a `profile_update` diff, including the shared secret header
 - `LastModified`-only writes, uninitialized payloads and oversized payloads never notify the bot
 - static routes keep working (`/`, `/motd`)
 
-Test bindings (`UUID_HASH`, `WEBHOOK_URL`, `WEBHOOK_SECRET`) are defined in `vitest.config.js`.
+Test bindings (`UUID_HASH`, `WEBHOOK_URL`, `WEBHOOK_SECRET`, `BANNED_PS3_USERS`) are defined in `vitest.config.js`.
 
 ## Licence
 
