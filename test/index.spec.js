@@ -65,9 +65,9 @@ function profileBody(overrides = {}) {
 	});
 }
 
-async function fetchWorker(request) {
+async function fetchWorker(request, workerEnv = env) {
 	const ctx = createExecutionContext();
-	const response = await worker.fetch(request, env, ctx);
+	const response = await worker.fetch(request, workerEnv, ctx);
 	await waitOnExecutionContext(ctx);
 	return response;
 }
@@ -111,19 +111,20 @@ describe("ArkhamRevivedWorker", () => {
 	it("transforms the MOTD and netvars only while the event is active", async () => {
 		const start = Number(env.EVENT_START_TIMESTAMP);
 		const end = Number(env.EVENT_END_TIMESTAMP);
+		const oneOffEnv = { ...env, RECURRING_EVENT_ENABLED: "false" };
 		const dateNow = vi.spyOn(Date, "now");
 		dateNow.mockReturnValue((start - 1) * 1000);
-		const beforeStartMotd = await (await fetchWorker(new Request(`${BASE}/motd`))).json();
-		const beforeStartNetvars = await (await fetchWorker(new Request(`${BASE}/files/netvars.dat`))).json();
+		const beforeStartMotd = await (await fetchWorker(new Request(`${BASE}/motd`), oneOffEnv)).json();
+		const beforeStartNetvars = await (await fetchWorker(new Request(`${BASE}/files/netvars.dat`), oneOffEnv)).json();
 		const originalNetvars = atob(beforeStartNetvars.data);
 
 		dateNow.mockReturnValue(start * 1000);
-		const activeMotd = await (await fetchWorker(new Request(`${BASE}/motd`))).json();
+		const activeMotd = await (await fetchWorker(new Request(`${BASE}/motd`), oneOffEnv)).json();
 		expect(activeMotd.items.map((entry) => entry.title)).toEqual(
 			beforeStartMotd.items.map((entry) => `${env.EVENT_PREFIX} ${entry.title}`)
 		);
 
-		const activeNetvars = await (await fetchWorker(new Request(`${BASE}/files/netvars.dat`))).json();
+		const activeNetvars = await (await fetchWorker(new Request(`${BASE}/files/netvars.dat`), oneOffEnv)).json();
 		const decodedNetvars = atob(activeNetvars.data);
 		const rewardValues = (content) =>
 			[...content.matchAll(/^ExperienceRewards(?:\[\d+\])?=(-?\d+(?:\.\d+)?)$/gm)].map((match) => Number(match[1]));
@@ -132,9 +133,49 @@ describe("ArkhamRevivedWorker", () => {
 		);
 
 		dateNow.mockReturnValue(end * 1000);
-		const endedMotd = await (await fetchWorker(new Request(`${BASE}/motd`))).json();
+		const endedMotd = await (await fetchWorker(new Request(`${BASE}/motd`), oneOffEnv)).json();
 		expect(endedMotd.items[0].title).toBe(beforeStartMotd.items[0].title);
-		const endedNetvars = await (await fetchWorker(new Request(`${BASE}/files/netvars.dat`))).json();
+		const endedNetvars = await (await fetchWorker(new Request(`${BASE}/files/netvars.dat`), oneOffEnv)).json();
+		expect(atob(endedNetvars.data)).toBe(originalNetvars);
+	});
+
+	it("applies recurring event XP and MOTD changes using UTC cron boundaries", async () => {
+		const recurringEnv = {
+			...env,
+			RECURRING_EVENT_ENABLED: "true",
+			RECURRING_EVENT_XP_MULTIPLIER: "2",
+			RECURRING_EVENT_PREFIX: "[DOUBLE XP WEEKEND!]",
+			RECURRING_EVENT_START_CRON: "0 8 * * 5",
+			RECURRING_EVENT_END_CRON: "0 8 * * 1"
+		};
+		const start = Date.parse("2026-03-06T08:00:00.000Z");
+		const end = Date.parse("2026-03-09T08:00:00.000Z");
+		const dateNow = vi.spyOn(Date, "now");
+
+		dateNow.mockReturnValue(start - 1);
+		const beforeMotd = await (await fetchWorker(new Request(`${BASE}/motd`), recurringEnv)).json();
+		const beforeNetvars = await (await fetchWorker(new Request(`${BASE}/files/netvars.dat`), recurringEnv)).json();
+		const originalNetvars = atob(beforeNetvars.data);
+
+		dateNow.mockReturnValue(start);
+		const activeMotd = await (await fetchWorker(new Request(`${BASE}/motd`), recurringEnv)).json();
+		expect(activeMotd.items.map((entry) => entry.title)).toEqual(
+			beforeMotd.items.map((entry) => `${recurringEnv.RECURRING_EVENT_PREFIX} ${entry.title}`)
+		);
+
+		const activeNetvars = await (await fetchWorker(new Request(`${BASE}/files/netvars.dat`), recurringEnv)).json();
+		const rewardValues = (content) =>
+			[...content.matchAll(/^ExperienceRewards(?:\[\d+\])?=(-?\d+(?:\.\d+)?)$/gm)].map((match) => Number(match[1]));
+		expect(rewardValues(atob(activeNetvars.data))).toEqual(rewardValues(originalNetvars).map((value) => value * 2));
+
+		dateNow.mockReturnValue(Date.parse("2026-03-08T08:00:00.000Z"));
+		const duringDstTransition = await (await fetchWorker(new Request(`${BASE}/motd`), recurringEnv)).json();
+		expect(duringDstTransition.items[0].title).toContain(recurringEnv.RECURRING_EVENT_PREFIX);
+
+		dateNow.mockReturnValue(end);
+		const endedMotd = await (await fetchWorker(new Request(`${BASE}/motd`), recurringEnv)).json();
+		expect(endedMotd.items[0].title).toBe(beforeMotd.items[0].title);
+		const endedNetvars = await (await fetchWorker(new Request(`${BASE}/files/netvars.dat`), recurringEnv)).json();
 		expect(atob(endedNetvars.data)).toBe(originalNetvars);
 	});
 

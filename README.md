@@ -100,8 +100,17 @@ The first write of a profile has nothing to compare against, so it only emits `p
 | `EVENT_START_TIMESTAMP` | Event start as a Unix timestamp in seconds; inclusive. |
 | `EVENT_END_TIMESTAMP` | Event end as a Unix timestamp in seconds; exclusive. |
 | `EVENT_XP_MULTIPLIER` | Multiplier applied to each `ExperienceRewards` value in downloaded netvars during the event. |
+| `RECURRING_EVENT_ENABLED` | Enables the recurring event schedule. |
+| `RECURRING_EVENT_XP_MULTIPLIER` | Multiplier applied to XP rewards while the recurring event is active. |
+| `RECURRING_EVENT_PREFIX` | Prefix prepended to each MOTD title while the recurring event is active. |
+| `RECURRING_EVENT_START_CRON` | Five-field weekly cron expression (UTC) for when each recurring event begins. |
+| `RECURRING_EVENT_END_CRON` | Five-field weekly cron expression (UTC) for when each recurring event ends. The start is inclusive and the end is exclusive. |
 
-Locally these live in `.env`; in production they are Worker secrets:
+Recurring-event cron expressions use UTC and do not adjust for daylight saving time. For example,
+`0 8 * * 5` through `0 8 * * 1` runs Friday 08:00 UTC through Monday 08:00 UTC. When both event
+types are active, the recurring event settings take precedence over the one-off `EVENT_*` settings.
+Locally these values live in `.env`; in production configure them as Worker variables in
+`wrangler.jsonc` or through the Cloudflare dashboard. Secret values can be added with:
 
 ```bash
 npx wrangler secret put UUID_HASH

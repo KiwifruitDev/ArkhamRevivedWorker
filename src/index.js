@@ -1658,8 +1658,9 @@ async function handleGet(request, env, url, path) {
   if (path === "/files/netvars.dat") {
     let content = await loadStatic(env, "netvars.ini");
     const now = Date.now();
-    if (isDoubleXpEventActive(env, now)) {
-      content = multiplyExperienceRewards(content, env.EVENT_XP_MULTIPLIER);
+    const activeEvent = getActiveXpEvent(env, now);
+    if (activeEvent) {
+      content = multiplyExperienceRewards(content, activeEvent.multiplier, activeEvent.multiplierName);
     }
     const base64 = btoa(content);
     return json({ data: base64 });
@@ -1667,8 +1668,9 @@ async function handleGet(request, env, url, path) {
   if (path === "/motd") {
     let content = await loadStatic(env, "motd.json");
     const now = Date.now();
-    if (isDoubleXpEventActive(env, now)) {
-      const prefix = String(env.EVENT_PREFIX || "").trim();
+    const activeEvent = getActiveXpEvent(env, now);
+    if (activeEvent) {
+      const prefix = String(activeEvent.prefix || "").trim();
       if (prefix) content = prefixMotdTitles(content, prefix);
     }
     return new Response(content, {
@@ -1745,6 +1747,125 @@ function isDoubleXpEventActive(env, nowMs) {
   return Number.isFinite(start) && Number.isFinite(end) && start < end && start <= now && now < end;
 }
 __name(isDoubleXpEventActive, "isDoubleXpEventActive");
+function getActiveXpEvent(env, nowMs) {
+  if (isRecurringEventActive(env, nowMs)) {
+    return {
+      multiplier: env.RECURRING_EVENT_XP_MULTIPLIER,
+      multiplierName: "RECURRING_EVENT_XP_MULTIPLIER",
+      prefix: env.RECURRING_EVENT_PREFIX
+    };
+  }
+  if (isDoubleXpEventActive(env, nowMs)) {
+    return {
+      multiplier: env.EVENT_XP_MULTIPLIER,
+      multiplierName: "EVENT_XP_MULTIPLIER",
+      prefix: env.EVENT_PREFIX
+    };
+  }
+  return null;
+}
+__name(getActiveXpEvent, "getActiveXpEvent");
+function isRecurringEventActive(env, nowMs) {
+  const enabled = env.RECURRING_EVENT_ENABLED === true ||
+    String(env.RECURRING_EVENT_ENABLED || "").trim().toLowerCase() === "true";
+  if (!enabled) return false;
+
+  const start = findPreviousCronTime(env.RECURRING_EVENT_START_CRON, nowMs);
+  const end = findPreviousCronTime(env.RECURRING_EVENT_END_CRON, nowMs);
+  return start !== null && (end === null || start > end);
+}
+__name(isRecurringEventActive, "isRecurringEventActive");
+function findPreviousCronTime(expression, nowMs) {
+  const cron = parseCronExpression(expression);
+  const dayMs = 86_400_000;
+  const now = new Date(nowMs);
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+
+  for (let daysAgo = 0; daysAgo <= 8; daysAgo += 1) {
+    const date = new Date(today - daysAgo * dayMs);
+    const dayOfMonthMatches = cron.dayOfMonth.has(date.getUTCDate());
+    const dayOfWeekMatches = cron.dayOfWeek.has(date.getUTCDay());
+    const dayMatches = cron.dayOfMonthWildcard
+      ? cron.dayOfWeekWildcard || dayOfWeekMatches
+      : cron.dayOfWeekWildcard
+        ? dayOfMonthMatches
+        : dayOfMonthMatches || dayOfWeekMatches;
+
+    if (!dayMatches || !cron.month.has(date.getUTCMonth() + 1)) continue;
+
+    const latestMinute = daysAgo === 0
+      ? now.getUTCHours() * 60 + now.getUTCMinutes()
+      : 1439;
+    for (let hourIndex = cron.hour.length - 1; hourIndex >= 0; hourIndex -= 1) {
+      const hour = cron.hour[hourIndex];
+      for (let minuteIndex = cron.minute.length - 1; minuteIndex >= 0; minuteIndex -= 1) {
+        const minute = cron.minute[minuteIndex];
+        const minuteOfDay = hour * 60 + minute;
+        if (minuteOfDay > latestMinute) continue;
+
+        const timestamp = today - daysAgo * dayMs + minuteOfDay * 60_000;
+        if (timestamp <= nowMs) return timestamp;
+      }
+    }
+  }
+  return null;
+}
+__name(findPreviousCronTime, "findPreviousCronTime");
+function parseCronExpression(expression) {
+  const fields = String(expression || "").trim().split(/\s+/);
+  if (fields.length !== 5) throw new Error("Recurring event cron expressions must have five fields");
+
+  const minute = parseCronField(fields[0], 0, 59);
+  const hour = parseCronField(fields[1], 0, 23);
+  const dayOfMonth = parseCronField(fields[2], 1, 31);
+  const month = parseCronField(fields[3], 1, 12);
+  const rawDayOfWeek = parseCronField(fields[4], 0, 7);
+  const dayOfWeek = new Set([...rawDayOfWeek.values].map((day) => day % 7));
+  return {
+    minute: [...minute.values].sort((a, b) => a - b),
+    hour: [...hour.values].sort((a, b) => a - b),
+    dayOfMonth: dayOfMonth.values,
+    month: month.values,
+    dayOfWeek,
+    dayOfMonthWildcard: dayOfMonth.wildcard,
+    dayOfWeekWildcard: rawDayOfWeek.wildcard
+  };
+}
+__name(parseCronExpression, "parseCronExpression");
+function parseCronField(field, min, max) {
+  const values = new Set();
+  const wildcard = field === "*";
+
+  for (const part of field.split(",")) {
+    const [range, stepText, ...extra] = part.split("/");
+    if (extra.length > 0) throw new Error(`Invalid recurring event cron field: "${field}"`);
+    const step = stepText === undefined ? 1 : Number(stepText);
+    if (!Number.isInteger(step) || step < 1) throw new Error(`Invalid recurring event cron step: "${part}"`);
+
+    let start;
+    let end;
+    if (range === "*") {
+      start = min;
+      end = max;
+    } else if (range.includes("-")) {
+      const bounds = range.split("-").map(Number);
+      if (bounds.length !== 2) throw new Error(`Invalid recurring event cron range: "${part}"`);
+      [start, end] = bounds;
+    } else {
+      start = Number(range);
+      end = start;
+    }
+
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < min || end > max || start > end) {
+      throw new Error(`Recurring event cron value out of range: "${part}"`);
+    }
+    for (let value = start; value <= end; value += step) values.add(value);
+  }
+
+  if (values.size === 0) throw new Error(`Recurring event cron field is empty: "${field}"`);
+  return { values, wildcard };
+}
+__name(parseCronField, "parseCronField");
 function prefixMotdTitles(content, prefix) {
   const document = JSON.parse(content);
   const entries = Array.isArray(document) ? document : document?.items;
@@ -1755,9 +1876,9 @@ function prefixMotdTitles(content, prefix) {
   return JSON.stringify(document, null, 4);
 }
 __name(prefixMotdTitles, "prefixMotdTitles");
-function multiplyExperienceRewards(content, multiplierValue) {
+function multiplyExperienceRewards(content, multiplierValue, settingName = "EVENT_XP_MULTIPLIER") {
   const multiplier = Number(multiplierValue);
-  if (!Number.isFinite(multiplier) || multiplier < 0) throw new Error("EVENT_XP_MULTIPLIER must be a non-negative number");
+  if (!Number.isFinite(multiplier) || multiplier < 0) throw new Error(`${settingName} must be a non-negative number`);
   return content.replace(/^(\s*ExperienceRewards(?:\[\d+\])?\s*=\s*)(-?\d+(?:\.\d+)?)(\s*)$/gm, (_line, prefix, value, suffix) => {
     return `${prefix}${Number(value) * multiplier}${suffix}`;
   });
