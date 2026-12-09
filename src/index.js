@@ -1506,6 +1506,57 @@ function parseProfileUuid(uuid) {
   return { platform: match[1].toLowerCase(), username: match[2] };
 }
 __name(parseProfileUuid, "parseProfileUuid");
+const profileXpTypes = [
+  {
+    xp: "AccountXP",
+    level: "AccountXPLevel",
+    prevUpgrade: "AccountXPForPrevUpgrade",
+    nextUpgrade: "AccountXPForNextUpgrade"
+  },
+  {
+    xp: "jokerXP",
+    level: "jokerXPLevel",
+    prevUpgrade: "jokerXPForPrevUpgrade",
+    nextUpgrade: "jokerXPForNextUpgrade"
+  },
+  {
+    xp: "baneXP",
+    level: "baneXPLevel",
+    prevUpgrade: "baneXPForPrevUpgrade",
+    nextUpgrade: "baneXPForNextUpgrade"
+  }
+];
+function resetLowLevelProfileXp(profile) {
+  const data = profile?.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+  let changed = false;
+  for (const { xp, level, prevUpgrade, nextUpgrade } of profileXpTypes) {
+    if (Number.isFinite(data[level]) && data[level] < 28) {
+      data[xp] = 0;
+      data[prevUpgrade] = 0;
+      data[nextUpgrade] = 1000;
+      changed = true;
+    }
+  }
+  return changed;
+}
+__name(resetLowLevelProfileXp, "resetLowLevelProfileXp");
+function normalizeProfileBody(body) {
+  const profile = JSON.parse(body);
+  return resetLowLevelProfileXp(profile) ? JSON.stringify(profile) : body;
+}
+__name(normalizeProfileBody, "normalizeProfileBody");
+function prepareProfileForClient(body) {
+  const profile = JSON.parse(body);
+  const data = profile?.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return body;
+  const lastModified = new Date();
+  lastModified.setUTCFullYear(lastModified.getUTCFullYear() + 1);
+  const pad = (value) => String(value).padStart(2, "0");
+  data.LastModified = `${lastModified.getUTCFullYear()}.${pad(lastModified.getUTCMonth() + 1)}.${pad(lastModified.getUTCDate())}-${pad(lastModified.getUTCHours())}.${pad(lastModified.getUTCMinutes())}.${pad(lastModified.getUTCSeconds())}`;
+  return JSON.stringify(profile);
+}
+__name(prepareProfileForClient, "prepareProfileForClient");
 function parseBannedPs3Users(value) {
   if (typeof value !== "string" || value.trim() === "") return [];
   return [...new Set(value.split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean))];
@@ -1728,6 +1779,7 @@ async function handleGet(request, env, url, path) {
     if (!profile) {
       profile = JSON.stringify(defaultProfile);
     }
+    profile = prepareProfileForClient(profile);
     return new Response(profile, {
       headers: {
         "Content-Type": "application/json"
@@ -2082,7 +2134,7 @@ async function handlePut(request, env, url, path, ctx) {
   const profileMatch = path.match(/^\/users\/(.*)\/profile\/private$/);
   if (profileMatch) {
     const uuid = profileMatch[1];
-    const body = await request.text();
+    let body = await request.text();
 
     if (body.length > 45e3) {
       logEvent("warn", "Profile write rejected: body exceeds size limit", { uuid, bodyBytes: body.length, limitBytes: 45e3 });
@@ -2093,6 +2145,7 @@ async function handlePut(request, env, url, path, ctx) {
       logEvent("warn", "Profile write rejected: uninitialized profile JSON", { uuid, bodyBytes: body.length });
       return new Response(null, { status: 204 });
     }
+    body = normalizeProfileBody(body);
     const previousBody = await env.PROFILES.get(uuid);
     await env.PROFILES.put(uuid, body);
     logEvent("info", "Valid profile write received and saved", {

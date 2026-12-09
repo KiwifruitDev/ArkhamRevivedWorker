@@ -266,6 +266,117 @@ describe("ArkhamRevivedWorker", () => {
 		});
 	});
 
+	it("resets XP progress below level 28 while preserving progress at level 28", async () => {
+		const response = await putProfile(
+			profileBody({
+				AccountXP: 120,
+				AccountXPLevel: 27,
+				AccountXPForPrevUpgrade: 100,
+				AccountXPForNextUpgrade: 1500,
+				jokerXP: 240,
+				jokerXPLevel: 27,
+				jokerXPForPrevUpgrade: 200,
+				jokerXPForNextUpgrade: 2500,
+				baneXP: 360,
+				baneXPLevel: 27,
+				baneXPForPrevUpgrade: 300,
+				baneXPForNextUpgrade: 3500
+			})
+		);
+		expect(response.status).toBe(204);
+		let savedProfile = JSON.parse(await env.PROFILES.get(PROFILE_UUID));
+		expect(savedProfile.data).toMatchObject({
+			AccountXP: 0,
+			AccountXPForPrevUpgrade: 0,
+			AccountXPForNextUpgrade: 1000,
+			jokerXP: 0,
+			jokerXPForPrevUpgrade: 0,
+			jokerXPForNextUpgrade: 1000,
+			baneXP: 0,
+			baneXPForPrevUpgrade: 0,
+			baneXPForNextUpgrade: 1000
+		});
+
+		await putProfile(
+			profileBody({
+				AccountXP: 120,
+				AccountXPLevel: 28,
+				AccountXPForPrevUpgrade: 100,
+				AccountXPForNextUpgrade: 1500,
+				jokerXP: 240,
+				jokerXPLevel: 28,
+				jokerXPForPrevUpgrade: 200,
+				jokerXPForNextUpgrade: 2500,
+				baneXP: 360,
+				baneXPLevel: 28,
+				baneXPForPrevUpgrade: 300,
+				baneXPForNextUpgrade: 3500
+			})
+		);
+		savedProfile = JSON.parse(await env.PROFILES.get(PROFILE_UUID));
+		expect(savedProfile.data).toMatchObject({
+			AccountXP: 120,
+			AccountXPForPrevUpgrade: 100,
+			AccountXPForNextUpgrade: 1500,
+			jokerXP: 240,
+			jokerXPForPrevUpgrade: 200,
+			jokerXPForNextUpgrade: 2500,
+			baneXP: 360,
+			baneXPForPrevUpgrade: 300,
+			baneXPForNextUpgrade: 3500
+		});
+	});
+
+	it("checks each XP type against its own level", async () => {
+		await putProfile(
+			profileBody({
+				AccountXP: 120,
+				AccountXPLevel: 27,
+				AccountXPForPrevUpgrade: 100,
+				AccountXPForNextUpgrade: 1500,
+				jokerXP: 240,
+				jokerXPLevel: 28,
+				jokerXPForPrevUpgrade: 200,
+				jokerXPForNextUpgrade: 2500,
+				baneXP: 360,
+				baneXPLevel: 29,
+				baneXPForPrevUpgrade: 300,
+				baneXPForNextUpgrade: 3500
+			})
+		);
+
+		const profile = JSON.parse(await env.PROFILES.get(PROFILE_UUID));
+		expect(profile.data).toMatchObject({
+			AccountXP: 0,
+			AccountXPForPrevUpgrade: 0,
+			AccountXPForNextUpgrade: 1000,
+			jokerXP: 240,
+			jokerXPForPrevUpgrade: 200,
+			jokerXPForNextUpgrade: 2500,
+			baneXP: 360,
+			baneXPForPrevUpgrade: 300,
+			baneXPForNextUpgrade: 3500
+		});
+	});
+
+	it("sends profile data with LastModified one year in the future", async () => {
+		const storedLastModified = "2030.08.07-20.35.13";
+		await env.PROFILES.put(PROFILE_UUID, profileBody({ LastModified: storedLastModified }));
+		const beforeRequest = new Date();
+
+		const response = await fetchWorker(new Request(`${BASE}/users/${PROFILE_UUID}/profile/private`));
+		const profile = await response.json();
+
+		expect(profile.data.LastModified).toMatch(/^\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}$/);
+		const [date, time] = profile.data.LastModified.split("-");
+		const returnedTimestamp = Date.parse(`${date.replaceAll(".", "-")}T${time.replaceAll(".", ":")}Z`);
+		const expectedTimestamp = new Date(beforeRequest);
+		expectedTimestamp.setUTCFullYear(expectedTimestamp.getUTCFullYear() + 1);
+		expect(returnedTimestamp).toBeGreaterThanOrEqual(expectedTimestamp.getTime() - 5000);
+		expect(returnedTimestamp).toBeLessThan(expectedTimestamp.getTime() + 5000);
+		expect(await env.PROFILES.get(PROFILE_UUID)).toContain(`"LastModified":"${storedLastModified}"`);
+	});
+
 	it("reports a before/after diff on profile writes", async () => {
 		await env.PROFILES.put(PROFILE_UUID, profileBody({ AccountXP: 100, AccountXPLevel: 28 }));
 

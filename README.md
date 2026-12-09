@@ -75,6 +75,10 @@ Every successful PS3 profile write emits a `profile_write` webhook so the bot ca
 blocks (`CustomizationProfileData`, `RecentUnlocks`, `LoadoutData`, `WeaponScores`, `MatchmakingData`) and
 is capped at 40 fields:
 
+On each profile write, account, Joker and Bane XP progress is checked independently. If a type's level is
+below 28, its XP and previous-upgrade values are reset to `0`, and its next-upgrade value is set to `1000`.
+Profile GET responses set `LastModified` one year ahead; this response-only value is not saved to KV.
+
 ```json
 {
   "type": "profile_update",
